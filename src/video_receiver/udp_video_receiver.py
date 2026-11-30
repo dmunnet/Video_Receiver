@@ -1,4 +1,4 @@
-"""Display a video stream sent over UDP (for example, H.264 in MPEG-TS).
+"""Display a video stream sent over SRT or UDP (for example, H.264 in MPEG-TS).
 
 Install with: python -m pip install opencv-python
 """
@@ -12,18 +12,40 @@ import time
 import cv2
 import numpy as np
 
-DEFAULT_PORTS = (5000, 5001)
+DEFAULT_PORTS = (5000,5001,5002,5003,5004,5005,5006,5007)
 READ_TIMEOUT_MILLISECONDS = 1000
 STREAM_IDLE_TIMEOUT_SECONDS = 3
+DEFAULT_PROTOCOL = "srt"
+DEFAULT_SRT_MODE = "listener"
+DEFAULT_SRT_LATENCY_MILLISECONDS = 200
 
 
 class VideoStream:
-    def __init__(self, host: str, port: int) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        protocol: str = DEFAULT_PROTOCOL,
+        srt_mode: str = DEFAULT_SRT_MODE,
+        srt_latency_milliseconds: int = DEFAULT_SRT_LATENCY_MILLISECONDS,
+    ) -> None:
         self.port = port
-        self.window_name = f"UDP {port}"
-        stream_url = (
-            f"udp://{host}:{port}?fifo_size=5000000&overrun_nonfatal=1"
-        )
+        self.protocol = protocol
+        self.window_name = f"{protocol.upper()} {port}"
+
+        if protocol == "udp":
+            stream_url = (
+                f"udp://{host}:{port}?fifo_size=5000000&overrun_nonfatal=1"
+            )
+        else:
+            srt_host = host if srt_mode == "caller" else "0.0.0.0"
+            latency_microseconds = srt_latency_milliseconds * 1000
+            stream_url = (
+                f"srt://{srt_host}:{port}"
+                f"?mode={srt_mode}&latency={latency_microseconds}"
+            )
+
+        self.stream_url = stream_url
         self.capture = cv2.VideoCapture(
             stream_url,
             cv2.CAP_FFMPEG,
@@ -67,31 +89,59 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--host",
-        default="172.30.18.148", #"10.203.130.142",
-        help="Local interface to listen on (default: all interfaces)",
+        default="",
+        help="Sender host for caller mode (default: listen on all interfaces)",
     )
     parser.add_argument(
         "--port",
         type=int,
         action="append",
-        help="UDP port to listen on; may be repeated "
-        "(default: 5000, 5001, 5002, 5003, 5004, 5005)",
+        help="Port to listen on or connect to; may be repeated "
+        "(default: 5000, 5001, 5002, 5003, 5004, 5005, 5006, 5007)",
+    )
+    parser.add_argument(
+        "--protocol",
+        choices=("srt", "udp"),
+        default=DEFAULT_PROTOCOL,
+        help="Input protocol (default: srt)",
+    )
+    parser.add_argument(
+        "--srt-mode",
+        choices=("listener", "caller"),
+        default=DEFAULT_SRT_MODE,
+        help="SRT connection mode (default: listener)",
+    )
+    parser.add_argument(
+        "--srt-latency",
+        type=int,
+        default=DEFAULT_SRT_LATENCY_MILLISECONDS,
+        help="SRT latency buffer in milliseconds (default: 200)",
     )
     args = parser.parse_args()
 
     ports = args.port or DEFAULT_PORTS
-    streams = [VideoStream(args.host, port) for port in ports]
-    open_streams = []
+    streams = [
+        VideoStream(
+            args.host,
+            port,
+            args.protocol,
+            args.srt_mode,
+            args.srt_latency,
+        )
+        for port in ports
+    ]
+
+    open_streams = streams
     for stream in streams:
-        if stream.capture.isOpened():
-            open_streams.append(stream)
-        else:
+        if stream.protocol == "udp" and not stream.capture.isOpened():
             print(
-                f"Could not open UDP port {stream.port}. Check that OpenCV has "
-                "FFmpeg support and that the port is available.",
+                f"Could not open {args.protocol.upper()} port {stream.port}. "
+                "Check that OpenCV has FFmpeg support and that the port is "
+                "available.",
                 file=sys.stderr,
             )
             stream.capture.release()
+            open_streams = [item for item in open_streams if item is not stream]
 
     if not open_streams:
         return 1
@@ -99,7 +149,7 @@ def main() -> int:
     for stream in open_streams:
         stream.start()
     print(
-        f"Listening for video on UDP ports "
+        f"Listening for video on {args.protocol.upper()} ports "
         f"{', '.join(str(stream.port) for stream in open_streams)}. "
         "Press q or Esc to quit."
     )
@@ -117,7 +167,10 @@ def main() -> int:
                     stream.last_frame_at = frame_at
                     has_received_stream = True
                     if not stream.window_open:
-                        print(f"Video stream detected on UDP port {stream.port}.")
+                        print(
+                            f"Video stream detected on "
+                            f"{stream.protocol.upper()} port {stream.port}."
+                        )
                         stream.window_open = True
                     cv2.imshow(stream.window_name, frame)
 
@@ -126,7 +179,10 @@ def main() -> int:
                     and stream.last_frame_at is not None
                     and now - stream.last_frame_at >= STREAM_IDLE_TIMEOUT_SECONDS
                 ):
-                    print(f"Video stream stopped on UDP port {stream.port}.")
+                    print(
+                        f"Video stream stopped on "
+                        f"{stream.protocol.upper()} port {stream.port}."
+                    )
                     cv2.destroyWindow(stream.window_name)
                     stream.window_open = False
                     stream.last_frame_at = None
